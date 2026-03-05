@@ -879,7 +879,7 @@ class Neuron {
         this.tau = 1; // Decay constant (ms)
         this.thresh = -.50;
         this.bias = -0.7;
-        this.refractoryPeriod = 1; // ms (frames) — biologically ~1ms
+        this.refractoryPeriod = 1.5; // ms (frames) — biologically ~1.5ms
         this.refractoryTimer = 0;
 
         // State
@@ -2414,7 +2414,7 @@ window.loadCircuit = function (input) {
                 n.tau = nd.tau;
                 n.thresh = nd.thresh;
                 n.bias = nd.bias;
-                n.refractoryPeriod = nd.refractoryPeriod !== undefined ? nd.refractoryPeriod : 1;
+                n.refractoryPeriod = nd.refractoryPeriod !== undefined ? nd.refractoryPeriod : 1.5;
                 neurons.push(n);
                 idMap[n.id] = n;
             }
@@ -2727,7 +2727,7 @@ const V1_KERNELS = {
         ]
     },
     vertical: {
-        label: 'Vertical Edge',
+        label: 'Vertical Edge ( | )',
         kernel: [
             [-1.0, 1.0, -1.0],
             [-1.0, 1.0, -1.0],
@@ -2735,7 +2735,7 @@ const V1_KERNELS = {
         ]
     },
     horizontal: {
-        label: 'Horizontal Edge',
+        label: 'Horizontal Edge ( — )',
         kernel: [
             [-1.0, -1.0, -1.0],
             [1.0, 1.0, 1.0],
@@ -2927,7 +2927,7 @@ function generateV1FeatureDetectors(cx, cy, kernelName) {
         for (let c = 0; c < featCols; c++) {
             let n = new Neuron(featStartX + c * spacing, featStartY + r * spacing);
             // Lower threshold — fires when pattern matches
-            n.thresh = 0.3;
+            n.thresh = 0.25;
             featGrid[r][c] = n;
             neurons.push(n);
         }
@@ -2947,6 +2947,8 @@ function generateV1FeatureDetectors(cx, cy, kernelName) {
 
                     let s = new Synapse(inputGrid[ir][ic], featNeuron);
                     s.weight = weight;
+                    s.sensitivity = 1.5;
+                    if (s.weight < 0.1) s.decay = 0.9; // More influence for inhibitory connections
                     synapses.push(s);
                 }
             }
