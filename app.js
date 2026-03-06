@@ -2927,7 +2927,7 @@ function generateV1FeatureDetectors(cx, cy, kernelName) {
         for (let c = 0; c < featCols; c++) {
             let n = new Neuron(featStartX + c * spacing, featStartY + r * spacing);
             // Lower threshold — fires when pattern matches
-            n.thresh = 0.25;
+            n.thresh = 0.3;
             featGrid[r][c] = n;
             neurons.push(n);
         }
@@ -2947,8 +2947,8 @@ function generateV1FeatureDetectors(cx, cy, kernelName) {
 
                     let s = new Synapse(inputGrid[ir][ic], featNeuron);
                     s.weight = weight;
-                    s.sensitivity = 1.5;
-                    if (s.weight < 0.1) s.decay = 0.9; // More influence for inhibitory connections
+                    s.sensitivity = 1.2;
+                    if (s.weight < 0.1) s.decay = 0.5; // More influence for inhibitory connections
                     synapses.push(s);
                 }
             }
