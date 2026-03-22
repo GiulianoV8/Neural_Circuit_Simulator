@@ -58,8 +58,8 @@ body {
     left: 50%;
     transform: translateX(-50%);
     background: var(--panel-bg);
-    backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
     padding: 10px 20px;
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.1);
@@ -140,8 +140,8 @@ body {
     max-height: calc(100vh - 100px);
     overflow-y: auto;
     background: var(--panel-bg);
-    backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     padding: 20px;
@@ -202,30 +202,117 @@ body {
     color: var(--text-color);
 }
 
-/* Bottom Status Bar / educational */
-.status-bar {
+/* Left Sidebar (Global Settings) */
+.sidebar-left {
+    position: absolute;
+    bottom: 70px;
+    left: 20px;
+    width: 260px;
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+    background: var(--panel-bg);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 16px;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+}
+
+/* Bottom-Left Info Area */
+.info-area {
     position: absolute;
     bottom: 20px;
     left: 20px;
     pointer-events: auto;
-    max-width: 400px;
 }
 
-.tooltip {
+.info-toggle-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--panel-bg);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: var(--accent-color);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.info-toggle-btn:hover {
+    background: rgba(56, 189, 248, 0.15);
+    border-color: var(--accent-color);
+    transform: scale(1.1);
+}
+
+.info-panel {
+    position: absolute;
+    bottom: 50px;
+    left: 0;
+    width: 360px;
     background: var(--panel-bg);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     padding: 15px;
-    border-radius: 8px;
+    border-radius: 10px;
     font-size: 0.85rem;
     line-height: 1.4;
     border: 1px solid rgba(255, 255, 255, 0.1);
     color: #cbd5e1;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+    animation: fadeSlideUp 0.2s ease;
 }
 
-.tooltip h4 {
-    margin: 0 0 5px 0;
+@keyframes fadeSlideUp {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.info-panel.hidden {
+    display: none;
+}
+
+.info-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+}
+
+.info-panel-header h4 {
+    margin: 0;
     color: var(--accent-color);
+}
+
+.info-close-btn {
+    background: none;
+    border: none;
+    color: #94a3b8;
+    cursor: pointer;
+    padding: 4px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.15s ease;
+}
+
+.info-close-btn:hover {
+    color: white;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.control-group-spaced {
+    margin-top: 5px;
 }
 
 .actions-row {
@@ -378,4 +465,9 @@ body {
 .text-sm-muted {
     font-size: 0.8rem;
     color: #94a3b8;
+}
+
+.rpe-live-value {
+    color: #b850dc;
+    font-weight: 600;
 }

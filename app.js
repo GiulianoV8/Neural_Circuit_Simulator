@@ -30,6 +30,14 @@ let simAccumulator = 0;
 let showSynapses = true;
 let showParticles = true;
 
+// RPE (Reward-Prediction Error) — Three-Factor Plasticity
+let rpeSourceNeuron = null;    // Cached reference to DA neuron (set via setRPESource)
+let rpeSourceNeuronId = null;  // ID for serialization
+let rpeSignal = 0;             // Current RPE value (DA neuron voltage)
+let rpeLearningRate = 0.01;    // λ — global RPE learning rate
+let rpeTraceDecay = 0.95;      // γ — eligibility trace decay per timestep
+let rpeTraceEta = 1.0;         // η — spike contribution scale
+
 // Viewport
 let viewOffset = { x: 0, y: 0 };
 let zoomLevel = 1.0;
@@ -207,6 +215,10 @@ function draw() {
 
     // Update UI Oscilloscope if neuron selected
     updateOscilloscope();
+
+    // Update live RPE readout
+    let rpeLiveEl = document.getElementById('rpe-live-value');
+    if (rpeLiveEl) rpeLiveEl.innerText = rpeSignal.toFixed(3);
 }
 
 function drawGrid() {
@@ -270,6 +282,13 @@ function updateSimulation() {
     // 3. Update Neurons (now currentInput has synaptic current from step 2)
     for (let n of neurons) {
         n.update();
+    }
+
+    // 3b. Compute RPE signal from designated DA neuron (cached reference for efficiency)
+    if (rpeSourceNeuron) {
+        rpeSignal = rpeSourceNeuron.voltage;
+    } else {
+        rpeSignal = 0;
     }
 
     // 4. Update Outputs
@@ -962,6 +981,22 @@ class Neuron {
             circle(this.x, this.y, this.r * 2 + 10);
         }
 
+        // DA Neuron Indicator — purple/magenta ring when designated as RPE source
+        if (rpeSourceNeuron === this) {
+            noFill();
+            stroke(180, 80, 220, 160);
+            strokeWeight(3);
+            drawingContext.setLineDash([4, 3]);
+            circle(this.x, this.y, this.r * 2 + 18);
+            drawingContext.setLineDash([]);
+            // "DA" label
+            noStroke();
+            fill(180, 80, 220, 200);
+            textSize(9);
+            textAlign(CENTER, CENTER);
+            text('DA', this.x, this.y - this.r - 14);
+        }
+
         // Body
         if (this.spikeTimer > 0) {
             // Decaying flash glow — starts large, shrinks over spikeTimer
@@ -1018,7 +1053,7 @@ class Synapse {
         this.particles = [];
 
         // Plasticity State
-        this.plasticityMode = 'off'; // 'off', 'stdp', 'bcm'
+        this.plasticityMode = 'off'; // 'off', 'stdp', 'bcm', 'stdp-bcm', 'rpe'
         this.baseLearningRate = 1.0; // Scaler
 
         // STDP specific
@@ -1028,6 +1063,10 @@ class Synapse {
         this.tau_minus = 20;
         this.A_plus = 1 * 10 ** -8;
         this.A_minus = -1 * 10 ** -8;
+
+        // RPE / Eligibility Trace
+        this.eligibilityTrace = 0;    // e_ij — spike-integrated eligibility
+        this.rpeTraceMode = 'pre';    // 'pre' or 'pre-post'
 
         // Visualization of Learning
         this.learningFlashColor = null; // color for spark
@@ -1204,6 +1243,23 @@ class Synapse {
 
             weightChange += this.baseLearningRate * (stdp_modulation * bcm_modulation);
 
+        } else if (this.plasticityMode === 'rpe') {
+            // Three-Factor Plasticity: eligibility trace × RPE signal
+            // Update eligibility trace every timestep
+            let preSpiked = this.from.didSpike ? 1.0 : 0.0;
+
+            if (this.rpeTraceMode === 'pre') {
+                // Pre-only: eligible whenever presynaptic neuron fires
+                this.eligibilityTrace = this.eligibilityTrace * rpeTraceDecay + preSpiked * rpeTraceEta;
+            } else {
+                // Pre×Post: only eligible when both pre and post fire close in time
+                let postSpiked = this.to.didSpike ? 1.0 : 0.0;
+                this.eligibilityTrace = this.eligibilityTrace * rpeTraceDecay + preSpiked * postSpiked * rpeTraceEta;
+            }
+
+            // Weight update: Δw = baseLR × λ × δ_RPE × e_ij
+            // Only modifies weight when RPE ≠ 0 AND eligibility ≠ 0
+            weightChange = this.baseLearningRate * rpeLearningRate * rpeSignal * this.eligibilityTrace;
         }
 
         // Apply Change
@@ -1342,6 +1398,22 @@ class Synapse {
             fill(this.weight > 0 ? C_EXC : C_INH);
             // Visual feedback of conductance at target
             circle(this.to.x, this.to.y, 5 + this.g * 10);
+        }
+
+        // Eligibility Trace Glow (amber haze when synapse is eligible for RPE learning)
+        if (this.plasticityMode === 'rpe' && this.eligibilityTrace > 0.01) {
+            let eAlpha = Math.min(this.eligibilityTrace, 1.0) * 80;
+            stroke(255, 191, 0, eAlpha); // Amber
+            strokeWeight(absW * 5 + 4);
+            noFill();
+            if (cp) {
+                beginShape();
+                vertex(this.from.x, this.from.y);
+                quadraticVertex(cp.x, cp.y, this.to.x, this.to.y);
+                endShape();
+            } else {
+                line(this.from.x, this.from.y, this.to.x, this.to.y);
+            }
         }
     }
 
@@ -2095,6 +2167,13 @@ function togglePlay() {
     document.getElementById('btn-play').innerText = isPlaying ? "Pause" : "Play";
 }
 
+window.toggleInfoPanel = function () {
+    let panel = document.getElementById('info-panel');
+    if (panel) {
+        panel.classList.toggle('hidden');
+    }
+}
+
 function resetSim() {
     neurons = [];
     stimulators = [];
@@ -2104,6 +2183,11 @@ function resetSim() {
     notes = [];
     synapses = [];
     multiSelection = [];
+    // Clear RPE state
+    rpeSourceNeuron = null;
+    rpeSourceNeuronId = null;
+    rpeSignal = 0;
+    refreshRPEPanel();
     selectElement(null);
 }
 
@@ -2189,6 +2273,15 @@ function selectElement(el) {
             document.getElementById('plasticity-params').style.display = pMode === 'off' ? 'none' : 'block';
             document.getElementById('inp-lr').value = lrExponent;
             document.getElementById('val-lr').innerText = pLr.toExponential(1);
+
+            // RPE trace mode controls
+            let rpeTraceParams = document.getElementById('rpe-trace-params');
+            if (rpeTraceParams) {
+                rpeTraceParams.style.display = pMode === 'rpe' ? 'block' : 'none';
+                if (pMode === 'rpe') {
+                    document.getElementById('inp-rpe-trace-mode').value = el.rpeTraceMode || 'pre';
+                }
+            }
         }
     } else if (el instanceof OutputDisplay) {
         if (pOutput) pOutput.style.display = 'block';
@@ -2215,6 +2308,16 @@ window.updateSynapseParam = function (param, val) {
         if (param === 'plasticityMode') {
             selectedElement.plasticityMode = val;
             document.getElementById('plasticity-params').style.display = val === 'off' ? 'none' : 'block';
+            // Show/hide RPE trace mode controls
+            let rpeTraceParams = document.getElementById('rpe-trace-params');
+            if (rpeTraceParams) {
+                rpeTraceParams.style.display = val === 'rpe' ? 'block' : 'none';
+            }
+            // Show RPE global panel if any synapse uses RPE mode
+            refreshRPEPanel();
+        } else if (param === 'rpeTraceMode') {
+            // String param, don't parseFloat
+            selectedElement.rpeTraceMode = val;
         } else {
             selectedElement[param] = parseFloat(val);
             // Special formatting
@@ -2232,6 +2335,61 @@ window.updateLearningRate = function (exponentVal) {
         selectedElement.baseLearningRate = Math.pow(10, exponent);
         let valEl = document.getElementById('val-lr');
         if (valEl) valEl.innerText = selectedElement.baseLearningRate.toExponential(1);
+    }
+}
+
+// === RPE / DA Source Management ===
+
+// Set the RPE source neuron (called from HTML select)
+window.setRPESource = function (idStr) {
+    if (!idStr || idStr === '') {
+        rpeSourceNeuron = null;
+        rpeSourceNeuronId = null;
+        rpeSignal = 0;
+    } else {
+        let id = parseFloat(idStr);
+        let found = neurons.find(n => n.id === id);
+        if (found) {
+            rpeSourceNeuron = found;
+            rpeSourceNeuronId = found.id;
+        } else {
+            rpeSourceNeuron = null;
+            rpeSourceNeuronId = null;
+        }
+    }
+}
+
+// Show/hide RPE global panel and populate DA neuron dropdown
+// Panel only shows if any synapse currently uses 'rpe' mode
+function refreshRPEPanel() {
+    let rpePanel = document.getElementById('rpe-global-settings');
+    if (!rpePanel) return;
+
+    let hasRPESynapse = synapses.some(s => s.plasticityMode === 'rpe');
+    rpePanel.style.display = hasRPESynapse ? 'block' : 'none';
+
+    if (hasRPESynapse) {
+        // Populate DA neuron dropdown with current neurons
+        let sel = document.getElementById('inp-rpe-source');
+        if (sel) {
+            let currentVal = rpeSourceNeuronId;
+            sel.innerHTML = '<option value="">None</option>';
+            for (let i = 0; i < neurons.length; i++) {
+                let n = neurons[i];
+                let opt = document.createElement('option');
+                opt.value = n.id;
+                opt.text = 'Neuron ' + (i + 1);
+                if (n.id === currentVal) opt.selected = true;
+                sel.appendChild(opt);
+            }
+        }
+        // Sync slider values with current globals
+        let lrEl = document.getElementById('inp-rpe-lr');
+        if (lrEl) { lrEl.value = rpeLearningRate; document.getElementById('val-rpe-lr').innerText = rpeLearningRate.toFixed(3); }
+        let decayEl = document.getElementById('inp-rpe-decay');
+        if (decayEl) { decayEl.value = rpeTraceDecay; document.getElementById('val-rpe-decay').innerText = rpeTraceDecay.toFixed(2); }
+        let etaEl = document.getElementById('inp-rpe-eta');
+        if (etaEl) { etaEl.value = rpeTraceEta; document.getElementById('val-rpe-eta').innerText = rpeTraceEta.toFixed(2); }
     }
 }
 
@@ -2284,6 +2442,13 @@ window.deleteSelected = function () {
             neurons = neurons.filter(n => n !== el);
             for (let note of notes) {
                 note.targetIds = note.targetIds.filter(id => id !== el.id);
+            }
+            // Clear RPE source if this neuron was the DA source
+            if (rpeSourceNeuron === el) {
+                rpeSourceNeuron = null;
+                rpeSourceNeuronId = null;
+                rpeSignal = 0;
+                refreshRPEPanel();
             }
         } else if (el instanceof Stimulator) {
             synapses = synapses.filter(s => s.from !== el);
@@ -2377,7 +2542,8 @@ window.saveCircuit = function () {
         synapses: synapses.map(s => ({
             fromId: s.from.id, toId: s.to.id, weight: s.weight,
             decay: s.decay, sensitivity: s.sensitivity,
-            plasticityMode: s.plasticityMode, baseLearningRate: s.baseLearningRate
+            plasticityMode: s.plasticityMode, baseLearningRate: s.baseLearningRate,
+            rpeTraceMode: s.rpeTraceMode
         })),
         probes: probes.map(p => ({
             id: p.id, x: p.x, y: p.y, targetId: p.target ? p.target.id : null
@@ -2387,7 +2553,14 @@ window.saveCircuit = function () {
         })),
         notes: notes.map(n => ({
             id: n.id, x: n.x, y: n.y, text: n.text, minimized: n.minimized, targetIds: n.targetIds
-        }))
+        })),
+        // RPE global settings
+        rpe: {
+            sourceNeuronId: rpeSourceNeuronId,
+            learningRate: rpeLearningRate,
+            traceDecay: rpeTraceDecay,
+            traceEta: rpeTraceEta
+        }
     };
     let blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     let url = URL.createObjectURL(blob);
@@ -2467,6 +2640,7 @@ window.loadCircuit = function (input) {
                     if (sd.sensitivity !== undefined) s.sensitivity = sd.sensitivity;
                     if (sd.plasticityMode !== undefined) s.plasticityMode = sd.plasticityMode;
                     if (sd.baseLearningRate !== undefined) s.baseLearningRate = sd.baseLearningRate;
+                    if (sd.rpeTraceMode !== undefined) s.rpeTraceMode = sd.rpeTraceMode;
                     synapses.push(s);
                 }
             }
@@ -2493,6 +2667,18 @@ window.loadCircuit = function (input) {
                     notes.push(n);
                 }
             }
+
+            // Restore RPE global settings
+            if (data.rpe) {
+                rpeLearningRate = data.rpe.learningRate !== undefined ? data.rpe.learningRate : 0.01;
+                rpeTraceDecay = data.rpe.traceDecay !== undefined ? data.rpe.traceDecay : 0.95;
+                rpeTraceEta = data.rpe.traceEta !== undefined ? data.rpe.traceEta : 1.0;
+                if (data.rpe.sourceNeuronId !== undefined && data.rpe.sourceNeuronId !== null) {
+                    rpeSourceNeuronId = data.rpe.sourceNeuronId;
+                    rpeSourceNeuron = neurons.find(n => n.id === rpeSourceNeuronId) || null;
+                }
+            }
+            refreshRPEPanel();
         } catch (err) {
             alert("Error loading circuit: " + err);
         }
@@ -2544,6 +2730,97 @@ window.loadPreset = function (type) {
     } else if (type === 'v1') {
         showV1Modal(cx, cy);
         return;
+    } else if (type === 'rpe') {
+        // === RPE Learning Demo ===
+        // Circuit: Cue → Action (learns via RPE)
+        //          Cue → DA (inhibitory prediction)
+        //          Reward button → DA (excitatory reward)
+        //          Cue → Value (learns value estimate, feeds back to suppress DA)
+
+        // --- Neurons ---
+        let cueN = new Neuron(cx - 200, cy - 80);
+        cueN.thresh = 0.3; cueN.bias = 0;
+
+        let valueN = new Neuron(cx, cy + 80);
+        valueN.thresh = 0.3; valueN.bias = 0;
+
+        let daN = new Neuron(cx + 200, cy - 80);
+        daN.thresh = 0.5; daN.bias = 0; // High thresh — we use voltage, not spikes
+
+        let actionN = new Neuron(cx, cy - 200);
+        actionN.thresh = 0.4; actionN.bias = 0;
+
+        neurons.push(cueN, valueN, daN, actionN);
+
+        // --- Inputs ---
+        let cueSrc = new Stimulator(cx - 400, cy - 80);
+        cueSrc.type = 'pulse'; cueSrc.amplitude = 2.0; cueSrc.frequency = 0.03;
+        stimulators.push(cueSrc);
+
+        let rewardBtn = new ManualButton(cx + 400, cy - 80);
+        rewardBtn.voltage = 2.0; rewardBtn.pulseDuration = 5;
+        buttons.push(rewardBtn);
+
+        // --- Synapses ---
+        // Cue source → Cue neuron
+        let sCueSrc = new Synapse(cueSrc, cueN);
+        sCueSrc.weight = 0.9;
+
+        // Reward button → DA neuron (excitatory: actual reward)
+        let sReward = new Synapse(rewardBtn, daN);
+        sReward.weight = 0.9;
+
+        // Cue → Value (standard excitatory, fixed weight)
+        let sCueVal = new Synapse(cueN, valueN);
+        sCueVal.weight = 0.6;
+
+        // Value → DA (inhibitory: prediction suppresses DA)
+        let sValDA = new Synapse(valueN, daN);
+        sValDA.weight = -0.8; sValDA.sensitivity = 2.0;
+
+        // Cue → Action (RPE learning synapse! This is the one that learns)
+        let sCueAct = new Synapse(cueN, actionN);
+        sCueAct.weight = 0.1; // Start weak — must be learned
+        sCueAct.plasticityMode = 'rpe';
+        sCueAct.rpeTraceMode = 'pre';
+        sCueAct.baseLearningRate = 1.0;
+
+        // Cue → DA (inhibitory: direct prediction signal)
+        let sCueDA = new Synapse(cueN, daN);
+        sCueDA.weight = -0.3;
+
+        synapses.push(sCueSrc, sReward, sCueVal, sValDA, sCueAct, sCueDA);
+
+        // --- Set RPE globals ---
+        rpeSourceNeuron = daN;
+        rpeSourceNeuronId = daN.id;
+        rpeLearningRate = 0.01;
+        rpeTraceDecay = 0.95;
+        rpeTraceEta = 1.0;
+
+        // --- Annotated Notes ---
+        let noteCue = new Note(cx - 200, cy - 140, 'CUE NEURON\nReceives periodic input. Represents the conditioned stimulus (e.g. a tone).', [cueN]);
+        noteCue.minimized = true;
+
+        let noteDA = new Note(cx + 200, cy - 140, 'DA / RPE NEURON\nComputes Reward - Prediction. Its voltage = the global dopamine signal.\nPositive → "better than expected"\nNegative → "worse than expected"', [daN]);
+        noteDA.minimized = true;
+
+        let noteAction = new Note(cx, cy - 260, 'ACTION NEURON\nOutput that should learn to fire in response to cue. The Cue→Action synapse uses RPE plasticity and starts weak (0.1).', [actionN]);
+        noteAction.minimized = true;
+
+        let noteValue = new Note(cx, cy + 140, 'VALUE NEURON\nLearns to predict reward from cue. Its inhibitory synapse to DA suppresses the RPE signal once the cue reliably predicts reward.', [valueN]);
+        noteValue.minimized = true;
+
+        let noteSrc = new Note(cx - 400, cy - 140, 'CUE GENERATOR\nPulse input that periodically drives the cue neuron, simulating repeated presentations of a stimulus.', [cueSrc]);
+        noteSrc.minimized = true;
+
+        let noteReward = new Note(cx + 400, cy - 140, 'REWARD BUTTON\nClick to deliver reward! Press shortly after cue fires to train the circuit. The DA neuron should light up (positive RPE) → strengthening the Cue→Action synapse.', [rewardBtn]);
+        noteReward.minimized = true;
+
+        notes.push(noteCue, noteDA, noteAction, noteValue, noteSrc, noteReward);
+
+        // Refresh RPE panel
+        refreshRPEPanel();
     }
 
 }
