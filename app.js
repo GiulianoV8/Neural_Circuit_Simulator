@@ -3364,7 +3364,7 @@ function forceDirectedLayout(cx, cy, nodeList, edgeList) {
     let k = Math.max(Math.sqrt(area / n), initialRadius);
 
     let iterations = 100;
-    let temperature = k * 2; // Initial max displacement
+    let temperature = k * 4; // Initial max displacement
     let coolingRate = temperature / iterations;
 
     // Working arrays for displacement
