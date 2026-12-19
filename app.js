@@ -3351,7 +3351,17 @@ function forceDirectedLayout(cx, cy, nodeList, edgeList) {
 
     // Layout area proportional to node count
     let area = n * n * 100;
-    let k = Math.sqrt(area / n); // Ideal edge length
+    let initialRadius = 0;
+    for (let node of nodeList) {
+        initialRadius = Math.max(initialRadius, Math.sqrt(
+            (node.x - cx) * (node.x - cx) +
+            (node.y - cy) * (node.y - cy)
+        ));
+    }
+
+    // Keep the ideal edge length at least as large as the initial spread.
+    // Otherwise the attractive forces collapse the network toward its center.
+    let k = Math.max(Math.sqrt(area / n), initialRadius);
 
     let iterations = 100;
     let temperature = k * 2; // Initial max displacement
