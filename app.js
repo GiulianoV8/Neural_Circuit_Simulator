@@ -2932,7 +2932,7 @@ function generateRandomNetwork(cx, cy, neuronCount, maxConn) {
     resetSim();
 
     // Arrange neurons in a circle
-    let radius = Math.max(100, neuronCount * 22); // Scale radius with count
+    let radius = Math.max(200, neuronCount * 40); // Scale radius with count
     for (let i = 0; i < neuronCount; i++) {
         let angle = (i / neuronCount) * TWO_PI - HALF_PI; // Start from top
         let nx = cx + Math.cos(angle) * radius;
