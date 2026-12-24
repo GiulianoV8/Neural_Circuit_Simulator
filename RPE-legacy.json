@@ -1,0 +1,220 @@
+{
+    "neurons": [
+        {
+            "id": 1,
+            "x": 200,
+            "y": 150,
+            "tau": 10,
+            "thresh": -0.3,
+            "bias": -0.4,
+            "refractoryPeriod": 3
+        },
+        {
+            "id": 2,
+            "x": 400,
+            "y": 150,
+            "tau": 10,
+            "thresh": -0.3,
+            "bias": -0.4,
+            "refractoryPeriod": 3
+        },
+        {
+            "id": 3,
+            "x": 300,
+            "y": 280,
+            "tau": 8,
+            "thresh": -0.35,
+            "bias": -0.3,
+            "refractoryPeriod": 2
+        }
+    ],
+    "stimulators": [
+        {
+            "id": 1001,
+            "x": 120,
+            "y": 70,
+            "type": "square",
+            "amplitude": 1.5,
+            "frequency": 1.0,
+            "offset": 0.0,
+            "phase": 0.0
+        }
+    ],
+    "buttons": [
+        {
+            "id": 2001,
+            "x": 480,
+            "y": 70,
+            "voltage": 2.0,
+            "pulseDuration": 10
+        }
+    ],
+    "outputs": [
+        {
+            "id": 3001,
+            "x": 300,
+            "y": 360,
+            "label": "DA (prediction error) high",
+            "activationThreshold": 0.3
+        }
+    ],
+    "probes": [
+        {
+            "id": 4001,
+            "x": 200,
+            "y": 210,
+            "targetId": 1
+        },
+        {
+            "id": 4002,
+            "x": 400,
+            "y": 210,
+            "targetId": 2
+        },
+        {
+            "id": 4003,
+            "x": 300,
+            "y": 330,
+            "targetId": 3
+        }
+    ],
+    "synapses": [
+        {
+            "fromId": 1,
+            "toId": 3,
+            "weight": -0.9,
+            "decay": 0.1,
+            "sensitivity": 1.5,
+            "plasticityMode": "off",
+            "baseLearningRate": 0.0
+        },
+        {
+            "fromId": 2,
+            "toId": 3,
+            "weight": 0.9,
+            "decay": 0.1,
+            "sensitivity": 1.5,
+            "plasticityMode": "off",
+            "baseLearningRate": 0.0
+        },
+        {
+            "fromId": 1,
+            "toId": 2,
+            "weight": 0.6,
+            "decay": 0.1,
+            "sensitivity": 1.0,
+            "plasticityMode": "bcm",
+            "baseLearningRate": 0.2
+        },
+        {
+            "fromId": 1001,
+            "toId": 1,
+            "weight": 1.0,
+            "decay": 0.1,
+            "sensitivity": 1.0,
+            "plasticityMode": "off",
+            "baseLearningRate": 0.0
+        },
+        {
+            "fromId": 2001,
+            "toId": 2,
+            "weight": 1.0,
+            "decay": 0.1,
+            "sensitivity": 1.0,
+            "plasticityMode": "off",
+            "baseLearningRate": 0.0
+        },
+        {
+            "fromId": 3,
+            "toId": 3001,
+            "weight": 1,
+            "decay": 0.15,
+            "sensitivity": 1,
+            "plasticityMode": "off",
+            "baseLearningRate": 0
+        }
+    ],
+    "notes": [
+        {
+            "id": 5001,
+            "x": 80,
+            "y": 40,
+            "text": "Cue generator: square wave that repeatedly excites the prediction neuron (V). Each pulse represents a cue that *predicts* a future reward.",
+            "targetIds": []
+        },
+        {
+            "id": 5002,
+            "x": 180,
+            "y": 120,
+            "text": "Neuron 1 = V (Predicted value). Integrates cue input and projects inhibitory (negative weight) input to the DA neuron, implementing the 'expected reward' term.",
+            "targetIds": [
+                1
+            ]
+        },
+        {
+            "id": 5003,
+            "x": 380,
+            "y": 120,
+            "text": "Neuron 2 = R (Actual reward). Driven by the manual reward button and sends excitatory input to DA.",
+            "targetIds": [
+                2
+            ]
+        },
+        {
+            "id": 5004,
+            "x": 280,
+            "y": 250,
+            "text": "Neuron 3 = DA proxy. Receives opposing reward and prediction inputs. This spiking conductance-based circuit approximates R - V; it is not a calibrated, timed prediction-error comparator.",
+            "targetIds": [
+                3
+            ]
+        },
+        {
+            "id": 5005,
+            "x": 500,
+            "y": 40,
+            "text": "Reward button: double-click to activate R. Compare DA activity with and without simultaneous cue input. The circuit does not implement learning of a timed reward expectation.",
+            "targetIds": []
+        },
+        {
+            "id": 5006,
+            "x": 320,
+            "y": 340,
+            "text": "Output display: responds to positive input from DA spikes; use the DA voltage probe for its signed voltage.",
+            "targetIds": []
+        },
+        {
+            "id": 5007,
+            "x": 140,
+            "y": 230,
+            "text": "Probe on V (prediction neuron): watch its voltage ramp up in response to the cue, representing an increasing expectation of reward.",
+            "targetIds": [
+                1
+            ]
+        },
+        {
+            "id": 5008,
+            "x": 460,
+            "y": 230,
+            "text": "Probe on R (actual reward neuron): shows brief spikes when you press the reward button.",
+            "targetIds": [
+                2
+            ]
+        },
+        {
+            "id": 5009,
+            "x": 360,
+            "y": 400,
+            "text": "Probe on DA: this trace is the reward prediction error signal. High when reward is surprising, near baseline when reward is fully predicted.",
+            "targetIds": [
+                3
+            ]
+        }
+    ],
+    "rpe": {
+        "sourceNeuronId": 3,
+        "learningRate": 0.01,
+        "traceDecay": 0.95,
+        "traceEta": 1.0
+    }
+}

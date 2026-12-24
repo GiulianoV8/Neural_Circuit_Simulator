@@ -162,6 +162,7 @@ Standalone draggable voltage trace display that attaches to any neuron.
 
 | Shortcut | Effect |
 |---|---|
+| **Ctrl/⌘ + Z** | Undo the last circuit edit (up to 50 edits; no simulation rewind) |
 | **Ctrl/⌘ + C** | Copy selected elements |
 | **Ctrl/⌘ + V** | Paste with offset |
 | **Delete / Backspace** | Delete all selected elements |
@@ -189,9 +190,14 @@ Standalone draggable voltage trace display that attaches to any neuron.
 | **Logic Gates ▾** | `gate` | Dropdown: AND, OR, NOT gate placement |
 | **Add Note** | `note` | Click canvas to create an annotation |
 | **Pause / Play** | — | Toggle simulation |
+| **Undo** | — | Restore the last intentional circuit edit |
 | **Reset** | — | Clear all elements |
 
 ---
+
+## Classic RPE Learning
+
+Select **Classic RPE Learning** in the bottom-left info panel, or import `RPE.json`. Train a cue to predict a delayed unit reward with an event-based TD(0) model (γ = 1 per transition). The cue response grows, the reward response shrinks, and reward omission causes a negative error. The nodes are explicitly rate readouts; they are not a biophysical spiking model. The Cue → Value edge stores the learned prediction. Run trials, inspect live signed DA and event history, or attach a probe. The generic three-factor RPE synapse mode remains available separately for LIF circuits; `RPE-legacy.json` preserves the old fixed comparator without claiming that it learns a timed prediction.
 
 ## Save & Load
 

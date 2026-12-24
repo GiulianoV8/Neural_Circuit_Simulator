@@ -14,7 +14,7 @@
     <!-- p5.js -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
     <!-- Styles -->
-    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="style.css?v=7">
 </head>
 
 <body>
@@ -60,7 +60,8 @@
             </label>
             <div class="divider-vertical"></div>
             <button class="btn" id="btn-play" onclick="togglePlay()">Pause</button>
-            <button class="btn" onclick="resetSim()">Reset</button>
+            <button class="btn" id="btn-undo" onclick="undoEdit()" disabled title="Undo last circuit edit (Ctrl/Cmd+Z)">Undo</button>
+            <button class="btn" onclick="resetCircuit()">Reset</button>
         </div>
 
         <!-- Right Sidebar for Properties -->
@@ -68,6 +69,12 @@
             <div class="panel-header">Properties</div>
             <div id="no-selection" class="no-selection-msg">
                 Click a component to edit its properties, or add a component via the toolbar.
+            </div>
+
+            <div id="classic-component-controls" class="hidden text-sm-muted">
+                Classic RPE rate-model component. Use the learning controls on the left to run trials.
+                These readouts are not editable LIF neurons; attach a probe to inspect the signal.
+                Deleting a model component exits the demo. Undo restores it.
             </div>
 
             <!-- Stimulator Controls -->
@@ -307,6 +314,38 @@
                 </label>
             </div>
 
+            <section id="classic-rpe-panel" class="hidden" aria-label="Classic reward prediction error learning">
+                <div class="divider-horizontal">
+                    <div class="panel-header text-sm">Classic RPE Learning</div>
+                    <p class="classic-help">Pair a cue with a delayed reward. Watch dopamine shift from the reward to the cue as its predicted value grows.</p>
+                    <div class="classic-actions">
+                        <button class="btn btn-sm-flex" id="classic-pair" onclick="startClassicTrial('rewarded')">Cue + reward</button>
+                        <button class="btn btn-sm-flex" id="classic-train" onclick="trainClassic()">Train ×10</button>
+                        <button class="btn btn-sm-flex" id="classic-omit" onclick="startClassicTrial('omitted')">Omit reward</button>
+                        <button class="btn btn-sm-flex" id="classic-unexpected" onclick="startClassicTrial('unexpected')">Reward only</button>
+                    </div>
+                    <p id="classic-status" class="classic-status">Ready for next trial</p>
+                    <progress id="classic-progress" max="135" value="0" aria-label="Trial progress"></progress>
+                    <div class="classic-metrics">
+                        <span>Trials</span><strong id="classic-trials">0</strong>
+                        <span>Learned value (w)</span><strong id="classic-value">0.000</strong>
+                        <span>Live DA / δ</span><strong id="classic-signal">0.000</strong>
+                        <span>Last cue δ</span><strong id="classic-cue-error">—</strong>
+                        <span>Last outcome δ</span><strong id="classic-outcome-error">—</strong>
+                    </div>
+                    <div class="control-group">
+                        <label for="classic-alpha">Learning rate α <span id="classic-alpha-value">0.30</span></label>
+                        <input type="range" id="classic-alpha" min="0.05" max="1" step="0.05" value=".3" oninput="setClassicAlpha(this.value)">
+                    </div>
+                    <button class="btn btn-sm-flex classic-reset" id="classic-reset" onclick="resetClassicLearning()">Reset learned value</button>
+                    <details class="classic-details">
+                        <summary>Recent trial responses</summary>
+                        <table class="classic-table"><thead><tr><th>#</th><th>Trial</th><th>Cue δ</th><th>Outcome δ</th></tr></thead><tbody id="classic-history"></tbody></table>
+                    </details>
+                    <p class="classic-help">Event-based TD(0), γ = 1: δ = r + V(next) − V(now); w ← w + αδ at the outcome. Signals are signed rates relative to baseline, not membrane voltage. Generic RPE synapses use the separate three-factor rule.</p>
+                </div>
+            </section>
+
             <!-- RPE Global Settings (shown only when a DA neuron is designated) -->
             <div id="rpe-global-settings" class="hidden">
                 <div class="divider-horizontal">
@@ -322,20 +361,20 @@
                         <label for="inp-rpe-lr">RPE Learning Rate (λ) <span class="value-display"
                                 id="val-rpe-lr">0.01</span></label>
                         <input type="range" min="0.001" max="0.5" step="0.001" id="inp-rpe-lr" value="0.01"
-                            oninput="rpeLearningRate = parseFloat(this.value); document.getElementById('val-rpe-lr').innerText = parseFloat(this.value).toFixed(3)">
+                            oninput="updateRPEParam('learningRate', this.value)">
                     </div>
                     <div class="control-group">
                         <label for="inp-rpe-decay">Trace Decay (γ) <span class="value-display"
                                 id="val-rpe-decay">0.95</span></label>
                         <input type="range" min="0" max="1" step="0.01" id="inp-rpe-decay" value="0.95"
-                            oninput="rpeTraceDecay = parseFloat(this.value); document.getElementById('val-rpe-decay').innerText = parseFloat(this.value).toFixed(2)">
+                            oninput="updateRPEParam('traceDecay', this.value)">
                         <div class="text-subtle">How quickly eligibility traces fade (1 = never, 0 = instant)</div>
                     </div>
                     <div class="control-group">
                         <label for="inp-rpe-eta">Spike Scale (η) <span class="value-display"
                                 id="val-rpe-eta">1.00</span></label>
                         <input type="range" min="0.1" max="5" step="0.1" id="inp-rpe-eta" value="1.0"
-                            oninput="rpeTraceEta = parseFloat(this.value); document.getElementById('val-rpe-eta').innerText = parseFloat(this.value).toFixed(2)">
+                            oninput="updateRPEParam('traceEta', this.value)">
                     </div>
                     <div class="control-group">
                         <div class="text-subtle">Live RPE: <span id="rpe-live-value" class="rpe-live-value">0.00</span>
@@ -383,7 +422,7 @@
                     <!--<a href="#" class="link-accent" onclick="loadPreset('balanced')">Balanced Net</a> |-->
                     <a href="#" class="link-accent" onclick="loadPreset('random')">Random Network</a> |
                     <a href="#" class="link-accent" onclick="loadPreset('v1')">V1 Detectors</a> |
-                    <a href="#" class="link-accent" onclick="loadPreset('rpe')">RPE Learning</a>
+                    <a href="#" class="link-accent" onclick="loadPreset('rpe')">Classic RPE Learning</a>
                 </div>
             </div>
         </div>
@@ -393,7 +432,7 @@
     <textarea id="note-editor" spellcheck="false" aria-label="Note Editor" placeholder="Enter note..."></textarea>
 
     <!-- App Logic -->
-    <script src="app.js?v=21"></script>
+    <script src="app.js?v=22"></script>
 </body>
 
 </html>

@@ -38,6 +38,254 @@ let rpeLearningRate = 0.01;    // λ — global RPE learning rate
 let rpeTraceDecay = 0.95;      // γ — eligibility trace decay per timestep
 let rpeTraceEta = 1.0;         // η — spike contribution scale
 
+// The classic conditioning preset is a discrete-event TD(0) rate model.
+// Its four readout nodes are not LIF neurons; the rest of the editor remains LIF.
+let classicRPE = null;
+const CLASSIC_CUE_DELAY = 90, CLASSIC_FLASH_TICKS = 24, CLASSIC_TRIAL_END = 135;
+const CLASSIC_ROLES = ['cue', 'value', 'reward', 'da'];
+const CLASSIC_LABELS = { cue:'Cue', value:'Learned prediction', reward:'Reward', da:'DA / RPE' };
+
+function classicParts(model = classicRPE) {
+    return model && CLASSIC_ROLES.every(role => neurons.includes(model.nodes[role])) &&
+        model.edges.every(edge => synapses.includes(edge));
+}
+function classicIsNode(n) {
+    return classicRPE && CLASSIC_ROLES.some(role => classicRPE.nodes[role] === n);
+}
+function classicIsEdge(s) { return classicRPE && classicRPE.edges.includes(s); }
+function configureClassic(nodes, edges, alpha = .3) {
+    classicRPE = { nodes, edges, weightEdge: edges[0], alpha, trial: null,
+        queued: 0, completed: 0, last: null, history: [], signal: 0, cue: 0, reward: 0, prediction: 0 };
+    // These are rate readouts, not physical membrane voltages.
+    for (const n of Object.values(nodes)) {
+        n.bias = n.voltage = 0; n.thresh = 2; n.didSpike = false; n.history.fill(0);
+    }
+    for (const s of edges) s.plasticityMode = 'off';
+    rpeSourceNeuron = nodes.da; rpeSourceNeuronId = nodes.da.id; rpeSignal = 0;
+    refreshRPEPanel();
+}
+function beginClassicTrial(kind) {
+    const model = classicRPE;
+    if (!classicParts() || model.trial || !['rewarded','omitted','unexpected'].includes(kind)) return false;
+    const hasCue = kind !== 'unexpected';
+    const weight = model.weightEdge.weight;
+    model.trial = { kind, tick: 0, hasCue, prediction: hasCue ? weight : 0,
+        cueError: hasCue ? weight : 0, outcomeError: null };
+    return true;
+}
+window.startClassicTrial = function(kind) {
+    if (!classicRPE || classicRPE.queued) return;
+    if (beginClassicTrial(kind) && !isPlaying) togglePlay();
+    refreshClassicPanel();
+};
+window.trainClassic = function() {
+    if (!classicParts() || classicRPE.trial || classicRPE.queued) return;
+    if (beginClassicTrial('rewarded')) classicRPE.queued = 9;
+    if (!isPlaying) togglePlay();
+    refreshClassicPanel();
+};
+window.resetClassicLearning = function() {
+    if (!classicParts() || classicRPE.trial || classicRPE.queued) return;
+    const m = classicRPE;
+    m.weightEdge.weight = 0; m.completed = 0; m.last = null; m.history = [];
+    m.signal = m.cue = m.reward = m.prediction = 0;
+    updateClassicReadouts(m);
+    refreshClassicPanel();
+};
+window.setClassicAlpha = function(value) {
+    if (classicParts() && !classicRPE.trial && !classicRPE.queued)
+        classicRPE.alpha = Math.max(.05, Math.min(1, Number(value) || .3));
+    refreshClassicPanel();
+};
+function updateClassicReadouts(model) {
+    const vals = { cue:model.cue, value:model.prediction, reward:model.reward, da:model.signal };
+    for (const role of CLASSIC_ROLES) {
+        const n = model.nodes[role]; n.voltage = vals[role];
+        n.didSpike = false; n.spikeTimer = 0;
+        n.history.push(n.voltage);
+        if (n.history.length > 100) n.history.shift();
+    }
+    rpeSignal = model.signal;
+}
+function updateClassicRPE() {
+    if (!classicParts()) return;
+    const m = classicRPE;
+    m.signal = m.cue = m.reward = m.prediction = 0;
+    const t = m.trial;
+    if (t) {
+        // With gamma=1 per event, V(baseline)=V(terminal)=0.
+        // Cue arrival: 0 + V(cue) - 0. Outcome: r + 0 - V(cue).
+        // The intervening delay is one state, not 90 artificial TD updates.
+        if (t.tick < CLASSIC_FLASH_TICKS && t.hasCue) {
+            m.cue = 1; m.signal = t.cueError;
+        }
+        if (t.hasCue && t.tick < CLASSIC_CUE_DELAY) m.prediction = t.prediction;
+        if (t.tick === CLASSIC_CUE_DELAY) {
+            const reward = t.kind === 'omitted' ? 0 : 1;
+            t.outcomeError = reward - t.prediction;
+            // Only the predictive cue state learns; an uncued reward does not train it.
+            if (t.hasCue) m.weightEdge.weight += m.alpha * t.outcomeError;
+            m.last = { kind:t.kind, cue:t.cueError, outcome:t.outcomeError, weight:m.weightEdge.weight };
+            m.history.push(m.last);
+            if (m.history.length > 10) m.history.shift();
+            m.completed++;
+        }
+        if (t.tick >= CLASSIC_CUE_DELAY && t.tick < CLASSIC_CUE_DELAY + CLASSIC_FLASH_TICKS) {
+            m.reward = t.kind === 'omitted' ? 0 : 1;
+            m.signal = t.outcomeError;
+        }
+        t.tick++;
+        if (t.tick >= CLASSIC_TRIAL_END) {
+            m.trial = null;
+            if (m.queued > 0) { m.queued--; beginClassicTrial('rewarded'); }
+        }
+    }
+    updateClassicReadouts(m);
+}
+function refreshClassicPanel() {
+    const panel = document.getElementById('classic-rpe-panel');
+    if (!panel) return;
+    panel.style.display = classicParts() ? 'block' : 'none';
+    if (!classicParts()) return;
+    const m = classicRPE, busy = !!m.trial || m.queued > 0;
+    const t = m.trial;
+    const fmt = v => (v > 0 ? '+' : '') + (Math.abs(v) < .0005 ? 0 : v).toFixed(3);
+    const set = (id, value) => {
+        const el = document.getElementById(id); if (el && el.innerText !== value) el.innerText = value;
+    };
+    set('classic-trials', String(m.completed));
+    set('classic-value', m.weightEdge.weight.toFixed(3));
+    set('classic-cue-error', m.last ? fmt(m.last.cue) : '—');
+    set('classic-outcome-error', m.last ? fmt(m.last.outcome) : '—');
+    set('classic-signal', fmt(m.signal));
+    set('classic-status', t ? (t.tick < CLASSIC_CUE_DELAY ?
+        (t.hasCue ? 'Cue → waiting for outcome' : 'No cue → waiting for reward') :
+        (t.kind === 'omitted' ? 'Expected reward omitted' : 'Reward delivered')) : 'Ready for next trial');
+    const live = document.getElementById('classic-signal');
+    if (live) live.style.color = m.signal > 1e-6 ? '#4ade80' : m.signal < -1e-6 ? '#fb7185' : '#cbd5e1';
+    const meter = document.getElementById('classic-progress');
+    if (meter) meter.value = t ? Math.min(t.tick,CLASSIC_TRIAL_END) : 0;
+    const alpha = document.getElementById('classic-alpha');
+    if (alpha) { alpha.disabled = busy; if (!busy) alpha.value = m.alpha; }
+    set('classic-alpha-value', m.alpha.toFixed(2));
+    for (const id of ['classic-pair','classic-omit','classic-unexpected','classic-train','classic-reset']) {
+        const b = document.getElementById(id); if (b) b.disabled = busy;
+    }
+    // Keep signed event responses visible after the brief live pulse.
+    const rows = document.getElementById('classic-history');
+    if (rows) {
+        const data = m.history.map((h,i) => {
+            const label = {rewarded:'Cue + reward', omitted:'Omitted', unexpected:'No cue'}[h.kind];
+            return '<tr><td>'+ (m.completed-m.history.length+i+1) +'</td><td>'+label+'</td><td>'+fmt(h.cue)+
+                '</td><td>'+fmt(h.outcome)+'</td></tr>';
+        }).reverse().join('');
+        if (rows._history !== data) { rows.innerHTML = data; rows._history = data; }
+    }
+}
+function classicSaveData() {
+    if (!classicParts()) return undefined;
+    return {version:1, alpha:classicRPE.alpha,
+        nodeIds:Object.fromEntries(CLASSIC_ROLES.map(role => [role,classicRPE.nodes[role].id]))};
+}
+function loadClassicData(data) {
+    if (!data || data.version !== 1 || !Number.isFinite(data.alpha) || data.alpha < .05 || data.alpha > 1)
+        throw Error('Invalid classic RPE settings');
+    const nodes = Object.fromEntries(CLASSIC_ROLES.map(role => [role,neurons.find(n => n.id === data.nodeIds?.[role])]));
+    if (Object.values(nodes).some(n=>!n) || new Set(Object.values(nodes)).size !== 4)
+        throw Error('Missing or duplicate classic RPE nodes');
+    const edges = [[nodes.cue,nodes.value],[nodes.value,nodes.da],[nodes.reward,nodes.da]]
+        .map(([from,to])=>synapses.find(s=>s.from===from&&s.to===to));
+    if (edges.some(e=>!e) || !Number.isFinite(edges[0].weight) || edges[0].weight < 0 || edges[0].weight > 1)
+        throw Error('Invalid classic RPE connections or learned value');
+    configureClassic(nodes,edges,data.alpha);
+}
+
+
+// Undo history: records user edits, not simulation frames or learned weight drift.
+const undoHistory = [];
+const MAX_UNDO = 50;
+let pointerEdit = null;
+let parameterEdit = null;
+function pushUndo(fn) {
+    undoHistory.push(fn);
+    if (undoHistory.length > MAX_UNDO) undoHistory.shift();
+    const button = document.getElementById('btn-undo');
+    if (button) button.disabled = false;
+}
+function captureEdit() {
+    const lists = [neurons, stimulators, buttons, outputs, probes, notes, synapses].map(a => a.slice());
+    return {
+        lists,
+        positions: lists.slice(0, 6).flat().map(o => [o, o.x, o.y]),
+        links: notes.map(n => [n, n.targetIds.slice()]),
+        source: rpeSourceNeuron, sourceId: rpeSourceNeuronId, classic: classicRPE,
+        globals: [rpeLearningRate, rpeTraceDecay, rpeTraceEta]
+    };
+}
+function sameList(a,b) { return a.length === b.length && a.every((v,i) => v === b[i]); }
+function commitEdit(before) {
+    if (!before) return;
+    const current = [neurons, stimulators, buttons, outputs, probes, notes, synapses];
+    const changedLists = before.lists.some((a,i) => !sameList(a,current[i]));
+    const changedPositions = before.positions.filter(([o,x,y]) => o.x !== x || o.y !== y);
+    const changedLinks = before.links.filter(([n,ids]) => !sameList(ids,n.targetIds));
+    const changedSource = before.source !== rpeSourceNeuron;
+    const changedClassic = before.classic !== classicRPE;
+    const changedGlobals = !sameList(before.globals,[rpeLearningRate,rpeTraceDecay,rpeTraceEta]);
+    if (!changedLists && !changedPositions.length && !changedLinks.length && !changedSource && !changedGlobals && !changedClassic) return;
+    pushUndo(() => {
+        if (changedLists) {
+            [neurons, stimulators, buttons, outputs, probes, notes, synapses] = before.lists.map(a => a.slice());
+        }
+        for (const [o,x,y] of changedPositions) { o.x=x; o.y=y; }
+        for (const [n,ids] of changedLinks) n.targetIds=ids.slice();
+        if (changedSource) {
+            rpeSourceNeuron=before.source; rpeSourceNeuronId=before.sourceId;
+            rpeSignal = rpeSourceNeuron ? rpeSourceNeuron.voltage : 0;
+        }
+        if (changedClassic) classicRPE = before.classic;
+        if (changedGlobals) [rpeLearningRate,rpeTraceDecay,rpeTraceEta]=before.globals;
+    });
+}
+function recordParam(object,key,newValue) {
+    if (!object || Object.is(object[key],newValue)) return;
+    // Coalesce continuous slider input until a change/blur or another edit.
+    if (parameterEdit && parameterEdit.object === object && parameterEdit.key === key) return;
+    const oldValue=object[key];
+    const oldPolarity=object instanceof Synapse ? object.plasticityPolarity : null;
+    parameterEdit={object,key};
+    pushUndo(() => {
+        object[key]=oldValue;
+        if (object instanceof Synapse && key==="weight") object.plasticityPolarity=oldPolarity;
+        if (object instanceof Synapse && (key==='plasticityMode'||key==='rpeTraceMode')) {
+            object.preTrace=object.postTrace=object.eligibilityTrace=0;
+        }
+    });
+}
+function textEntry(el) {
+    return !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||
+        (el.tagName === 'INPUT' && !['range','checkbox','radio','button'].includes(el.type)));
+}
+function undoEdit() {
+    parameterEdit = null;
+    if (!undoHistory.length) return false;
+    undoHistory.pop()();
+    pointerEdit=null; tempConnectionStart=null; selectionBox=null;
+    isPanning=false; isMultiDragging=false; noteSelection=[];
+    if (selectedElement && ![...neurons,...stimulators,...buttons,...outputs,...probes,...notes,...synapses].includes(selectedElement)) selectedElement=null;
+    multiSelection=[];
+    selectElement(selectedElement);
+    refreshRPEPanel();
+    const button = document.getElementById('btn-undo');
+    if (button) button.disabled = undoHistory.length === 0;
+    return true;
+}
+window.undoEdit=undoEdit;
+
+function resetCircuit() {
+    const before=captureEdit(); resetSim(); commitEdit(before);
+}
+
 // Viewport
 let viewOffset = { x: 0, y: 0 };
 let zoomLevel = 1.0;
@@ -71,6 +319,8 @@ function setup() {
 
     // Initial Demo
     loadPreset('chain');
+    undoHistory.length=0;
+    const b=document.getElementById('btn-undo'); if(b) b.disabled=true;
 }
 
 function windowResized() {
@@ -100,6 +350,14 @@ function draw() {
     if (showSynapses) {
         for (let s of synapses) {
             s.display();
+            if (classicIsEdge(s)) {
+                const i = classicRPE.edges.indexOf(s);
+                const label = [ 'w = '+s.weight.toFixed(3), 'V(new) − V(old)', '+ actual reward' ][i];
+                push(); noStroke(); fill(C_BG);
+                const x = (s.from.x+s.to.x)/2 + (i===1?0:65), y = (s.from.y+s.to.y)/2 + (i===1?-16:0);
+                textSize(11); rectMode(CENTER); rect(x,y,textWidth(label)+10,18,4); rectMode(CORNER);
+                fill(225); textAlign(CENTER,CENTER); text(label,x,y); pop();
+            }
         }
     }
 
@@ -120,7 +378,7 @@ function draw() {
             let dx = mx - n.x;
             let dy = my - n.y;
             let dist = Math.sqrt(dx * dx + dy * dy);
-            if (dist < injectRadius) {
+            if (dist < injectRadius && !classicIsNode(n)) {
                 let distStrength = 1 - dist / injectRadius;  // 1 at center → 0 at edge
                 n.voltage += injectStrength * distStrength;
             }
@@ -213,12 +471,17 @@ function draw() {
 
     pop();
 
+    if (selectedElement instanceof Synapse) {
+        document.getElementById('val-weight').innerText = formatWeight(selectedElement.weight);
+    }
+
     // Update UI Oscilloscope if neuron selected
     updateOscilloscope();
 
     // Update live RPE readout
     let rpeLiveEl = document.getElementById('rpe-live-value');
     if (rpeLiveEl) rpeLiveEl.innerText = rpeSignal.toFixed(3);
+    if (classicRPE) refreshClassicPanel();
 }
 
 function drawGrid() {
@@ -248,6 +511,7 @@ function updateSimulation() {
     // 1. Reset input currents
     for (let n of neurons) {
         n.currentInput = 0;
+        n.synapticConductance = 0;
     }
     for (let o of outputs) {
         o.currentInput = 0;
@@ -265,30 +529,29 @@ function updateSimulation() {
 
     // 2. Propagate Synapses FIRST (so currentInput is populated before neurons read it)
     for (let s of synapses) {
-        if (s.from.didSpike) {
-            // For neurons, only transmit on the first frame of the spike (refractory just started)
-            if (s.from instanceof Neuron) {
-                if (s.from.refractoryTimer === s.from.refractoryPeriod) {
-                    s.transmit();
-                }
-            } else {
-                // Stimulators and ManualButtons always transmit when outputting
-                s.transmit();
-            }
-        }
+        if (classicIsEdge(s)) continue;
+        if (s.from instanceof Neuron && s.from.didSpike) s.transmit();
         s.update(); // decay conductance, apply I_syn to target.currentInput
     }
 
     // 3. Update Neurons (now currentInput has synaptic current from step 2)
     for (let n of neurons) {
-        n.update();
+        if (!classicIsNode(n)) n.update();
     }
 
     // 3b. Compute RPE signal from designated DA neuron (cached reference for efficiency)
-    if (rpeSourceNeuron) {
+    if (classicParts()) {
+        updateClassicRPE();
+    } else if (rpeSourceNeuron) {
         rpeSignal = rpeSourceNeuron.voltage;
     } else {
         rpeSignal = 0;
+    }
+
+    // Update each learning rule once, after both spike events and the current RPE are known.
+    for (let s of synapses) {
+        if (!classicIsEdge(s) && s.from instanceof Neuron && s.to instanceof Neuron && s.plasticityMode !== 'off') s.updatePlasticity();
+        if (s.learningFlashTimer > 0) s.learningFlashTimer--;
     }
 
     // 4. Update Outputs
@@ -310,7 +573,7 @@ class Particle {
         this.y = y;
         this.target = target;
         this.color = color;
-        this.speed = 0.05 + Math.random() * 0.02; // Progress per frame (0-1)
+        this.speed = 1 / 18; // Progress per frame (0-1)
         this.progress = 0;
         this.toRemove = false;
     }
@@ -907,6 +1170,7 @@ class Neuron {
 
         // Input buffer
         this.currentInput = 0;
+        this.synapticConductance = 0;
 
         // For Graph
         this.history = new Array(100).fill(0);
@@ -929,17 +1193,22 @@ class Neuron {
             effectiveBias = this.bias - hyperpolarization;
         }
 
-        if (this.refractoryTimer == this.refractoryPeriod) {
+        if (this.didSpike && this.refractoryTimer === this.refractoryPeriod) {
             this.currentInput += 1; // Depolarization 
         }
         // Leak integration (always)
         let I = effectiveBias + this.currentInput;
-        let dV = (I - this.voltage) / (this.tau == 1 ? 1.3 : this.tau);
+        // Semi-implicit conductance term: preserves isolated-neuron integration,
+        // but remains stable when many active synapses converge on one neuron.
+        let tau = this.tau == 1 ? 1.3 : Math.max(1, this.tau);
+        let dV = (I - this.voltage) / (tau + this.synapticConductance);
         this.voltage += dV;
 
         // Guard against NaN propagation (e.g. from cascading NaN inputs)
         if (isNaN(this.voltage)) this.voltage = 0;
 
+        // didSpike is an event, not a refractory-state flag.
+        this.didSpike = false;
         // Refractory logic: block spikes, let voltage decay naturally via tau
         if (this.refractoryTimer > 0) {
             this.refractoryTimer--;
@@ -973,6 +1242,19 @@ class Neuron {
     }
 
     display() {
+        if (classicIsNode(this)) {
+            const role = CLASSIC_ROLES.find(r => classicRPE.nodes[r] === this);
+            const value = this.voltage;
+            const c = role === 'da' ? (value < 0 ? [251,113,133] : value > 0 ? [74,222,128] : [167,139,250]) :
+                role === 'reward' ? [251,191,36] : role === 'value' ? [167,139,250] : C_ACCENT;
+            if (selectedElement === this) { noFill(); stroke(C_ACCENT); strokeWeight(3); circle(this.x,this.y,this.r*2+10); }
+            fill(C_NEURON_BASE); stroke(c); strokeWeight(2); circle(this.x,this.y,this.r*2);
+            noStroke(); fill(c); circle(this.x,this.y,Math.max(0,Math.abs(value))*(this.r*2-6));
+            fill(240); textAlign(CENTER,CENTER); textSize(13); text(CLASSIC_LABELS[role],this.x,this.y-this.r-14);
+            textSize(12); text((value > 0 && role === 'da' ? '+' : '')+value.toFixed(2),this.x,this.y);
+            if (role === 'value') { textSize(11); text('w = '+classicRPE.weightEdge.weight.toFixed(3),this.x,this.y+this.r+16); }
+            return;
+        }
         // Selection Highlight
         if (selectedElement === this) {
             noFill();
@@ -1039,6 +1321,20 @@ class Neuron {
     }
 }
 
+let reverseCacheArray = null, reverseCacheLength = -1, reverseCache = new Map();
+function hasReverseEdge(from, to) {
+    if (reverseCacheArray !== synapses || reverseCacheLength !== synapses.length) {
+        reverseCacheArray = synapses;
+        reverseCacheLength = synapses.length;
+        reverseCache = new Map();
+        for (const s of synapses) {
+            if (!reverseCache.has(s.from)) reverseCache.set(s.from, new Set());
+            reverseCache.get(s.from).add(s.to);
+        }
+    }
+    return reverseCache.get(to)?.has(from) || false;
+}
+
 class Synapse {
     constructor(from, to) {
         this.from = from;
@@ -1054,6 +1350,7 @@ class Synapse {
 
         // Plasticity State
         this.plasticityMode = 'off'; // 'off', 'stdp', 'bcm', 'stdp-bcm', 'rpe'
+        this.plasticityPolarity = 1;
         this.baseLearningRate = 1.0; // Scaler
 
         // STDP specific
@@ -1074,12 +1371,13 @@ class Synapse {
     }
     getReversalPotential() {
         // Excitatory -> 1.0 (pushes high), Inhibitory -> -1.0 (clamps low)
-        return this.weight > 0 ? 1.0 : -1.0;
+        if (this.weight !== 0) this.plasticityPolarity = Math.sign(this.weight);
+        return this.plasticityPolarity;
     }
 
     getControlPoint() {
         // Check if there is a reverse connection via ID
-        let reverseConnected = synapses.find(s => s.from.id === this.to.id && s.to.id === this.from.id);
+        let reverseConnected = hasReverseEdge(this.from, this.to);
 
         if (!reverseConnected) return null;
 
@@ -1112,8 +1410,7 @@ class Synapse {
 
         for (let i = 0; i < count; i++) {
             this.particles.push(new Particle(this.from.x, this.from.y, this.to, c));
-            // Stagger them slightly
-            this.particles[this.particles.length - 1].progress = -Math.random() * 0.2; // Delay start
+            // Fixed propagation duration avoids random learning/tuning from visual jitter.
         }
     }
 
@@ -1128,7 +1425,7 @@ class Synapse {
         }
 
         // 1. Move Particles
-        let cp = this.getControlPoint();
+        let cp = this.particles.length ? this.getControlPoint() : null;
         for (let i = this.particles.length - 1; i >= 0; i--) {
             let p = this.particles[i];
             if (p.progress < 0) {
@@ -1159,14 +1456,10 @@ class Synapse {
             let V = this.to.voltage;
             let I_syn = this.g * (E_rev - V);
             this.to.currentInput += I_syn;
+            this.to.synapticConductance += this.g;
         }
 
-        // 4. Update Plasticity
-        if (this.plasticityMode !== 'off') {
-            this.updatePlasticity();
-        }
-
-        if (this.learningFlashTimer > 0) this.learningFlashTimer--;
+        // Plasticity runs once after all neurons and the RPE source have updated.
     }
 
     updatePlasticity() {
@@ -1264,7 +1557,9 @@ class Synapse {
 
         // Apply Change
         if (weightChange !== 0) {
-            let oldSign = Math.sign(this.weight) || 1; // Record original sign
+            let oldSign = Math.sign(this.weight) || this.plasticityPolarity;
+            this.plasticityPolarity=oldSign; // Preserve polarity at zero
+            const before = this.weight;
             this.weight += weightChange;
 
             // Prevent sign flipping
@@ -1275,10 +1570,11 @@ class Synapse {
             }
 
             // Visualization
-            if (Math.abs(weightChange) > 0.0001) { // Threshold for spark
+            const appliedChange = this.weight - before;
+            if (appliedChange !== 0) {
                 this.learningFlashTimer = 10;
                 // Green for LTP (positive), Red for LTD (negative)
-                this.learningFlashColor = weightChange > 0 ? [0, 255, 0] : [255, 0, 0];
+                this.learningFlashColor = appliedChange > 0 ? [0, 255, 0] : [255, 0, 0];
             }
         }
     }
@@ -1447,6 +1743,7 @@ class Synapse {
 function mousePressed(e) {
     // Ignore clicks on UI elements (only process clicks on the canvas)
     if (e && e.target.tagName !== 'CANVAS') return;
+    parameterEdit=null; pointerEdit=captureEdit();
     // Check if clicking on UI
     let ui = document.getElementById('ui-layer');
     let sidebar = document.getElementById('properties-panel');
@@ -1781,7 +2078,7 @@ function mouseReleased() {
             }
         }
 
-        if (target) {
+        if (target && !classicIsNode(target) && !classicIsNode(tempConnectionStart)) {
             // Check if exists
             let exists = synapses.find(s => s.from === tempConnectionStart && s.to === target);
             if (!exists) {
@@ -1792,6 +2089,8 @@ function mouseReleased() {
         }
         tempConnectionStart = null;
     }
+    commitEdit(pointerEdit); pointerEdit=null;
+    refreshRPEPanel();
 }
 
 function mouseWheel(e) {
@@ -1949,8 +2248,10 @@ function setMode(m) {
 }
 
 let activeNote = null;
+let activeNoteOriginalText = null;
 
 function finalizeNote() {
+    const before=captureEdit();
     // Calculate centroid
     let cx = 0, cy = 0;
     if (noteSelection.length > 0) {
@@ -1970,12 +2271,14 @@ function finalizeNote() {
     notes.push(n);
     noteSelection = [];
 
+    commitEdit(before);
     // Start Editing
     editNote(n);
 }
 
 function editNote(note) {
     activeNote = note;
+    activeNoteOriginalText=note.text;
     let editor = document.getElementById('note-editor');
 
     // Position editor over note box
@@ -2002,11 +2305,23 @@ function stopEditingNote(e) {
     if (!activeNote) return;
     let editor = document.getElementById('note-editor');
     activeNote.text = editor.value;
+    if(activeNote.text!==activeNoteOriginalText){const note=activeNote, old=activeNoteOriginalText;pushUndo(()=>{note.text=old;});}
+    activeNoteOriginalText=null;
     editor.style.display = 'none';
     activeNote = null;
 }
 
 // Setup Editor Events
+window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' &&
+        !textEntry(e.target) && !e.target?.closest?.('#rn-modal,#v1-modal')) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) undoEdit();
+    }
+}, true);
+window.addEventListener('change', () => { parameterEdit=null; });
+window.addEventListener('pointerdown', () => { parameterEdit=null; }, true);
+window.addEventListener('focusout', () => { parameterEdit=null; });
 window.addEventListener('load', () => {
     let editor = document.getElementById('note-editor');
     if (editor) {
@@ -2037,7 +2352,8 @@ window.addEventListener('load', () => {
 });
 
 
-function keyPressed() {
+function keyPressed(e) {
+    if (textEntry(e?.target || document.activeElement)) return;
     if (keyCode === ENTER && mode === 'note' && noteSelection.length > 0) {
         finalizeNote();
         setMode('move');
@@ -2106,13 +2422,15 @@ function copySelection() {
         synapses: internalSynapses.map(s => ({
             fromId: s.from.id, toId: s.to.id, weight: s.weight,
             decay: s.decay, sensitivity: s.sensitivity,
-            plasticityMode: s.plasticityMode, baseLearningRate: s.baseLearningRate
+            plasticityMode: s.plasticityMode, baseLearningRate: s.baseLearningRate,
+            plasticityPolarity: Math.sign(s.weight)||s.plasticityPolarity, rpeTraceMode: s.rpeTraceMode
         }))
     };
 }
 
 function pasteSelection() {
     if (!clipboard) return;
+    const before=captureEdit(); parameterEdit=null;
 
     // Get paste location: center of viewport
     let center = screenToWorld(width / 2, height / 2);
@@ -2153,6 +2471,8 @@ function pasteSelection() {
             s.sensitivity = sd.sensitivity;
             s.plasticityMode = sd.plasticityMode;
             s.baseLearningRate = sd.baseLearningRate;
+            s.plasticityPolarity = Math.sign(s.weight) || sd.plasticityPolarity || 1;
+            s.rpeTraceMode = sd.rpeTraceMode || "pre";
             synapses.push(s);
         }
     }
@@ -2160,6 +2480,7 @@ function pasteSelection() {
     // Select the new elements
     multiSelection = newElements;
     if (newElements.length === 1) selectElement(newElements[0]);
+    commitEdit(before); refreshRPEPanel();
 }
 
 function togglePlay() {
@@ -2184,6 +2505,7 @@ function resetSim() {
     synapses = [];
     multiSelection = [];
     // Clear RPE state
+    classicRPE = null;
     rpeSourceNeuron = null;
     rpeSourceNeuronId = null;
     rpeSignal = 0;
@@ -2193,7 +2515,7 @@ function resetSim() {
 
 function clearAll() {
     if (confirm("Clear entire circuit?")) {
-        resetSim();
+        resetCircuit();
     }
 }
 
@@ -2207,6 +2529,8 @@ function selectElement(el) {
     const pOutput = document.getElementById('output-controls');
     const pProbe = document.getElementById('probe-controls');
     const pButton = document.getElementById('button-controls');
+    const pClassic = document.getElementById('classic-component-controls');
+    if (pClassic) pClassic.style.display = 'none';
 
     pNone.style.display = 'none';
     pNeuron.style.display = 'none';
@@ -2221,6 +2545,10 @@ function selectElement(el) {
         return;
     }
 
+    if (classicIsNode(el) || classicIsEdge(el)) {
+        if (pClassic) pClassic.style.display = 'block';
+        return;
+    }
     if (el instanceof Neuron) {
         pNeuron.style.display = 'block';
         // Populate values
@@ -2247,7 +2575,7 @@ function selectElement(el) {
     } else if (el instanceof Synapse) {
         pSynapse.style.display = 'block';
         document.getElementById('inp-weight').value = el.weight;
-        document.getElementById('val-weight').innerText = el.weight.toFixed(1);
+        document.getElementById('val-weight').innerText = formatWeight(el.weight);
 
         // Hide neurotransmitter/plasticity controls for generator or output synapses
         let ntControls = document.getElementById('synapse-neurotransmitter-controls');
@@ -2296,6 +2624,7 @@ function selectElement(el) {
 // Expose these globally for HTML access
 window.updateNeuronParam = function (param, val) {
     if (selectedElement instanceof Neuron) {
+        recordParam(selectedElement,param,parseFloat(val));
         selectedElement[param] = parseFloat(val);
         let displayId = param === 'refractoryPeriod' ? 'val-refractory' : 'val-' + param;
         let formatted = param === 'tau' || param === 'refractoryPeriod' ? selectedElement[param].toFixed(0) : selectedElement[param].toFixed(2);
@@ -2303,9 +2632,15 @@ window.updateNeuronParam = function (param, val) {
     }
 }
 
+function formatWeight(weight) { return Number(weight).toFixed(8); }
+
 window.updateSynapseParam = function (param, val) {
     if (selectedElement instanceof Synapse) {
         if (param === 'plasticityMode') {
+            recordParam(selectedElement,param,val);
+            if (selectedElement.plasticityMode !== val) {
+                selectedElement.preTrace = selectedElement.postTrace = selectedElement.eligibilityTrace = 0;
+            }
             selectedElement.plasticityMode = val;
             document.getElementById('plasticity-params').style.display = val === 'off' ? 'none' : 'block';
             // Show/hide RPE trace mode controls
@@ -2317,11 +2652,15 @@ window.updateSynapseParam = function (param, val) {
             refreshRPEPanel();
         } else if (param === 'rpeTraceMode') {
             // String param, don't parseFloat
+            recordParam(selectedElement,param,val);
+            if (selectedElement.rpeTraceMode !== val) selectedElement.eligibilityTrace=0;
             selectedElement.rpeTraceMode = val;
         } else {
+            recordParam(selectedElement,param,parseFloat(val));
             selectedElement[param] = parseFloat(val);
+            if (param === 'weight' && selectedElement.weight !== 0) selectedElement.plasticityPolarity = Math.sign(selectedElement.weight);
             // Special formatting
-            let decimals = 1;
+            let decimals = param === "weight" ? 8 : 1;
             if (param === 'decay') decimals = 2;
             let valEl = document.getElementById('val-' + (param === 'baseLearningRate' ? 'lr' : param));
             if (valEl) valEl.innerText = selectedElement[param].toFixed(decimals);
@@ -2332,16 +2671,32 @@ window.updateSynapseParam = function (param, val) {
 window.updateLearningRate = function (exponentVal) {
     if (selectedElement instanceof Synapse) {
         let exponent = parseFloat(exponentVal);
+        recordParam(selectedElement,"baseLearningRate",Math.pow(10,exponent));
         selectedElement.baseLearningRate = Math.pow(10, exponent);
         let valEl = document.getElementById('val-lr');
         if (valEl) valEl.innerText = selectedElement.baseLearningRate.toExponential(1);
     }
 }
 
+const rpeParams = {
+    get learningRate(){return rpeLearningRate;},set learningRate(v){rpeLearningRate=v;},
+    get traceDecay(){return rpeTraceDecay;},set traceDecay(v){rpeTraceDecay=v;},
+    get traceEta(){return rpeTraceEta;},set traceEta(v){rpeTraceEta=v;}
+};
+window.updateRPEParam=function(key,value) {
+    const val=Number(value);
+    recordParam(rpeParams,key,val);
+    rpeParams[key]=val;
+    const id={learningRate:'lr',traceDecay:'decay',traceEta:'eta'}[key];
+    document.getElementById('val-rpe-'+id).innerText=val.toFixed(key==='learningRate'?3:2);
+};
+
 // === RPE / DA Source Management ===
 
 // Set the RPE source neuron (called from HTML select)
 window.setRPESource = function (idStr) {
+    if (classicParts()) return;
+    const before=captureEdit();
     if (!idStr || idStr === '') {
         rpeSourceNeuron = null;
         rpeSourceNeuronId = null;
@@ -2352,20 +2707,23 @@ window.setRPESource = function (idStr) {
         if (found) {
             rpeSourceNeuron = found;
             rpeSourceNeuronId = found.id;
+            rpeSignal = found.voltage;
         } else {
             rpeSourceNeuron = null;
-            rpeSourceNeuronId = null;
+            rpeSourceNeuronId = null; rpeSignal=0;
         }
     }
+    commitEdit(before);
 }
 
 // Show/hide RPE global panel and populate DA neuron dropdown
 // Panel only shows if any synapse currently uses 'rpe' mode
 function refreshRPEPanel() {
+    refreshClassicPanel();
     let rpePanel = document.getElementById('rpe-global-settings');
     if (!rpePanel) return;
 
-    let hasRPESynapse = synapses.some(s => s.plasticityMode === 'rpe');
+    let hasRPESynapse = !classicParts() && synapses.some(s => s.plasticityMode === 'rpe');
     rpePanel.style.display = hasRPESynapse ? 'block' : 'none';
 
     if (hasRPESynapse) {
@@ -2396,8 +2754,10 @@ function refreshRPEPanel() {
 window.updateStimulatorParam = function (param, val) {
     if (selectedElement instanceof Stimulator) {
         if (param === 'type') {
+            recordParam(selectedElement,param,val);
             selectedElement.type = val;
         } else {
+            recordParam(selectedElement,param,parseFloat(val));
             selectedElement[param] = parseFloat(val);
             // Map param names to their shortened HTML element ID suffixes
             const paramIdMap = { amplitude: 'amp', frequency: 'freq', offset: 'offset', phase: 'phase' };
@@ -2411,8 +2771,10 @@ window.updateStimulatorParam = function (param, val) {
 window.updateOutputParam = function (param, val) {
     if (selectedElement instanceof OutputDisplay) {
         if (param === 'label') {
+            recordParam(selectedElement,param,val);
             selectedElement.label = val;
         } else {
+            recordParam(selectedElement,param,parseFloat(val));
             selectedElement[param] = parseFloat(val);
             let el = document.getElementById('val-out-' + (param === 'activationThreshold' ? 'thresh' : param));
             if (el) el.innerText = selectedElement[param].toFixed(2);
@@ -2423,9 +2785,11 @@ window.updateOutputParam = function (param, val) {
 window.updateButtonParam = function (param, val) {
     if (selectedElement instanceof ManualButton) {
         if (param === 'pulseDuration') {
+            recordParam(selectedElement,param,parseInt(val));
             selectedElement.pulseDuration = parseInt(val);
             document.getElementById('val-btn-duration').innerText = val;
         } else {
+            recordParam(selectedElement,param,parseFloat(val));
             selectedElement[param] = parseFloat(val);
             let el = document.getElementById('val-btn-' + param);
             if (el) el.innerText = selectedElement[param].toFixed(2);
@@ -2434,12 +2798,17 @@ window.updateButtonParam = function (param, val) {
 }
 
 window.deleteSelected = function () {
+    const before=captureEdit(); parameterEdit=null;
     // Multi-delete
     let toDelete = multiSelection.length > 0 ? [...multiSelection] : (selectedElement ? [selectedElement] : []);
     for (let el of toDelete) {
+        if (el.id !== undefined) for (const note of notes) note.targetIds = note.targetIds.filter(id => id !== el.id);
         if (el instanceof Neuron) {
             synapses = synapses.filter(s => s.from !== el && s.to !== el);
             neurons = neurons.filter(n => n !== el);
+            const removedProbes = probes.filter(p => p.target === el);
+            probes = probes.filter(p => p.target !== el);
+            for (const note of notes) note.targetIds = note.targetIds.filter(id => !removedProbes.some(p => p.id === id));
             for (let note of notes) {
                 note.targetIds = note.targetIds.filter(id => id !== el.id);
             }
@@ -2467,8 +2836,12 @@ window.deleteSelected = function () {
             probes = probes.filter(p => p !== el);
         }
     }
+    if (classicRPE && !classicParts()) {
+        classicRPE = null; rpeSourceNeuron = null; rpeSourceNeuronId = null; rpeSignal = 0;
+    }
     multiSelection = [];
     selectElement(null);
+    commitEdit(before); refreshRPEPanel();
 }
 
 window.updateOscilloscope = function () {
@@ -2528,8 +2901,8 @@ window.updateOscilloscope = function () {
 
 // === SAVE / LOAD ===
 
-window.saveCircuit = function () {
-    let data = {
+function serializeCircuit() {
+    return {
         neurons: neurons.map(n => ({
             id: n.id, x: n.x, y: n.y, tau: n.tau, thresh: n.thresh, bias: n.bias, refractoryPeriod: n.refractoryPeriod
         })),
@@ -2543,7 +2916,7 @@ window.saveCircuit = function () {
             fromId: s.from.id, toId: s.to.id, weight: s.weight,
             decay: s.decay, sensitivity: s.sensitivity,
             plasticityMode: s.plasticityMode, baseLearningRate: s.baseLearningRate,
-            rpeTraceMode: s.rpeTraceMode
+            rpeTraceMode: s.rpeTraceMode, plasticityPolarity: Math.sign(s.weight)||s.plasticityPolarity
         })),
         probes: probes.map(p => ({
             id: p.id, x: p.x, y: p.y, targetId: p.target ? p.target.id : null
@@ -2554,6 +2927,7 @@ window.saveCircuit = function () {
         notes: notes.map(n => ({
             id: n.id, x: n.x, y: n.y, text: n.text, minimized: n.minimized, targetIds: n.targetIds
         })),
+        classicRPE: classicSaveData(),
         // RPE global settings
         rpe: {
             sourceNeuronId: rpeSourceNeuronId,
@@ -2562,6 +2936,9 @@ window.saveCircuit = function () {
             traceEta: rpeTraceEta
         }
     };
+}
+window.saveCircuit = function () {
+    const data=serializeCircuit();
     let blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     let url = URL.createObjectURL(blob);
     let a = document.createElement('a');
@@ -2570,13 +2947,26 @@ window.saveCircuit = function () {
     a.click();
 }
 
+function validateCircuit(data) {
+    if (!data || !Array.isArray(data.neurons) || !Array.isArray(data.synapses)) throw Error('Missing neurons or synapses');
+    const ids=new Set();
+    for (const obj of [...data.neurons,...(data.stimulators||[]),...(data.buttons||[]),...(data.outputs||[])]) {
+        if (obj.id == null || ids.has(obj.id)) throw Error('Duplicate or missing element ID: '+obj.id);
+        ids.add(obj.id);
+    }
+    for (const edge of data.synapses) if(!ids.has(edge.fromId)||!ids.has(edge.toId)) throw Error('Invalid connection '+edge.fromId+'→'+edge.toId);
+    for(const probe of data.probes||[]) if(!data.neurons.some(n=>n.id===probe.targetId)) throw Error('Probe is missing a valid neuron target');
+}
 window.loadCircuit = function (input) {
     let file = input.files[0];
     if (!file) return;
     let reader = new FileReader();
     reader.onload = function (e) {
+        let before=null;
         try {
             let data = JSON.parse(e.target.result);
+            validateCircuit(data);
+            before=captureEdit(); parameterEdit=null;
             resetSim();
 
             // Recreate Neurons
@@ -2636,6 +3026,7 @@ window.loadCircuit = function (input) {
                 if (fromN && toN) {
                     let s = new Synapse(fromN, toN);
                     s.weight = sd.weight;
+                    s.plasticityPolarity = Math.sign(s.weight) || sd.plasticityPolarity || 1;
                     if (sd.decay !== undefined) s.decay = sd.decay;
                     if (sd.sensitivity !== undefined) s.sensitivity = sd.sensitivity;
                     if (sd.plasticityMode !== undefined) s.plasticityMode = sd.plasticityMode;
@@ -2678,19 +3069,31 @@ window.loadCircuit = function (input) {
                     rpeSourceNeuron = neurons.find(n => n.id === rpeSourceNeuronId) || null;
                 }
             }
+            if (data.classicRPE) loadClassicData(data.classicRPE);
             refreshRPEPanel();
+            commitEdit(before);
         } catch (err) {
+            if (before) {
+                [neurons, stimulators, buttons, outputs, probes, notes, synapses] = before.lists.map(a=>a.slice());
+                rpeSourceNeuron=before.source; rpeSourceNeuronId=before.sourceId; classicRPE=before.classic;
+                rpeSignal=rpeSourceNeuron ? rpeSourceNeuron.voltage : 0;
+                [rpeLearningRate,rpeTraceDecay,rpeTraceEta]=before.globals;
+                refreshRPEPanel();
+            }
             alert("Error loading circuit: " + err);
-        }
+        } finally { input.value=''; }
     };
     reader.readAsText(file);
 }
 
 // === PRESETS ===
 window.loadPreset = function (type) {
-    resetSim();
     let cx = windowWidth / 2;
     let cy = windowHeight / 2;
+    if (type === 'random') {showRandomNetworkModal(cx,cy);return;}
+    if (type === 'v1') {showV1Modal(cx,cy);return;}
+    const before=captureEdit(); parameterEdit=null;
+    resetSim();
 
     if (type === 'chain') {
         let n1 = new Neuron(cx - 150, cy); n1.bias = -0.7; // pacemaker
@@ -2731,98 +3134,25 @@ window.loadPreset = function (type) {
         showV1Modal(cx, cy);
         return;
     } else if (type === 'rpe') {
-        // === RPE Learning Demo ===
-        // Circuit: Cue → Action (learns via RPE)
-        //          Cue → DA (inhibitory prediction)
-        //          Reward button → DA (excitatory reward)
-        //          Cue → Value (learns value estimate, feeds back to suppress DA)
-
-        // --- Neurons ---
-        let cueN = new Neuron(cx - 200, cy - 80);
-        cueN.thresh = 0.3; cueN.bias = 0;
-
-        let valueN = new Neuron(cx, cy + 80);
-        valueN.thresh = 0.3; valueN.bias = 0;
-
-        let daN = new Neuron(cx + 200, cy - 80);
-        daN.thresh = 0.5; daN.bias = 0; // High thresh — we use voltage, not spikes
-
-        let actionN = new Neuron(cx, cy - 200);
-        actionN.thresh = 0.4; actionN.bias = 0;
-
-        neurons.push(cueN, valueN, daN, actionN);
-
-        // --- Inputs ---
-        let cueSrc = new Stimulator(cx - 400, cy - 80);
-        cueSrc.type = 'pulse'; cueSrc.amplitude = 2.0; cueSrc.frequency = 0.03;
-        stimulators.push(cueSrc);
-
-        let rewardBtn = new ManualButton(cx + 400, cy - 80);
-        rewardBtn.voltage = 2.0; rewardBtn.pulseDuration = 5;
-        buttons.push(rewardBtn);
-
-        // --- Synapses ---
-        // Cue source → Cue neuron
-        let sCueSrc = new Synapse(cueSrc, cueN);
-        sCueSrc.weight = 0.9;
-
-        // Reward button → DA neuron (excitatory: actual reward)
-        let sReward = new Synapse(rewardBtn, daN);
-        sReward.weight = 0.9;
-
-        // Cue → Value (standard excitatory, fixed weight)
-        let sCueVal = new Synapse(cueN, valueN);
-        sCueVal.weight = 0.6;
-
-        // Value → DA (inhibitory: prediction suppresses DA)
-        let sValDA = new Synapse(valueN, daN);
-        sValDA.weight = -0.8; sValDA.sensitivity = 2.0;
-
-        // Cue → Action (RPE learning synapse! This is the one that learns)
-        let sCueAct = new Synapse(cueN, actionN);
-        sCueAct.weight = 0.1; // Start weak — must be learned
-        sCueAct.plasticityMode = 'rpe';
-        sCueAct.rpeTraceMode = 'pre';
-        sCueAct.baseLearningRate = 1.0;
-
-        // Cue → DA (inhibitory: direct prediction signal)
-        let sCueDA = new Synapse(cueN, daN);
-        sCueDA.weight = -0.3;
-
-        synapses.push(sCueSrc, sReward, sCueVal, sValDA, sCueAct, sCueDA);
-
-        // --- Set RPE globals ---
-        rpeSourceNeuron = daN;
-        rpeSourceNeuronId = daN.id;
-        rpeLearningRate = 0.01;
-        rpeTraceDecay = 0.95;
-        rpeTraceEta = 1.0;
-
-        // --- Annotated Notes ---
-        let noteCue = new Note(cx - 200, cy - 140, 'CUE NEURON\nReceives periodic input. Represents the conditioned stimulus (e.g. a tone).', [cueN]);
-        noteCue.minimized = true;
-
-        let noteDA = new Note(cx + 200, cy - 140, 'DA / RPE NEURON\nComputes Reward - Prediction. Its voltage = the global dopamine signal.\nPositive → "better than expected"\nNegative → "worse than expected"', [daN]);
-        noteDA.minimized = true;
-
-        let noteAction = new Note(cx, cy - 260, 'ACTION NEURON\nOutput that should learn to fire in response to cue. The Cue→Action synapse uses RPE plasticity and starts weak (0.1).', [actionN]);
-        noteAction.minimized = true;
-
-        let noteValue = new Note(cx, cy + 140, 'VALUE NEURON\nLearns to predict reward from cue. Its inhibitory synapse to DA suppresses the RPE signal once the cue reliably predicts reward.', [valueN]);
-        noteValue.minimized = true;
-
-        let noteSrc = new Note(cx - 400, cy - 140, 'CUE GENERATOR\nPulse input that periodically drives the cue neuron, simulating repeated presentations of a stimulus.', [cueSrc]);
-        noteSrc.minimized = true;
-
-        let noteReward = new Note(cx + 400, cy - 140, 'REWARD BUTTON\nClick to deliver reward! Press shortly after cue fires to train the circuit. The DA neuron should light up (positive RPE) → strengthening the Cue→Action synapse.', [rewardBtn]);
-        noteReward.minimized = true;
-
-        notes.push(noteCue, noteDA, noteAction, noteValue, noteSrc, noteReward);
-
-        // Refresh RPE panel
-        refreshRPEPanel();
+        // Event-based cue conditioning. Edges are semantic rate-model
+        // connections: only Cue → Value learns; prediction inhibits DA.
+        const centerX = cx, centerY = cy;
+        const cue = new Neuron(centerX-180, centerY-95);
+        const value = new Neuron(centerX-180, centerY+105);
+        const reward = new Neuron(centerX+180, centerY-95);
+        const da = new Neuron(centerX+180, centerY+105);
+        neurons.push(cue,value,reward,da);
+        const learn = new Synapse(cue,value); learn.weight=0;
+        const inhibit = new Synapse(value,da); inhibit.weight=-1;
+        const excite = new Synapse(reward,da); excite.weight=1;
+        synapses.push(learn,inhibit,excite);
+        configureClassic({cue,value,reward,da},[learn,inhibit,excite]);
+        // Reset the viewport so the diagram and panel are visible.
+        zoomLevel = Math.min(1,Math.max(.4,(windowWidth-610)/500));
+        viewOffset = {x:cx*(1-zoomLevel),y:cy*(1-zoomLevel)};
+        selectElement(null);
     }
-
+    commitEdit(before);
 }
 
 // === RANDOM NETWORK MODAL ===
@@ -2929,6 +3259,7 @@ function showRandomNetworkModal(cx, cy) {
 }
 
 function generateRandomNetwork(cx, cy, neuronCount, maxConn) {
+    const before=captureEdit(); parameterEdit=null;
     resetSim();
 
     // Arrange neurons in a circle
@@ -2990,6 +3321,7 @@ function generateRandomNetwork(cx, cy, neuronCount, maxConn) {
 
     // Apply force-directed layout to arrange neurons by topology
     forceDirectedLayout(cx, cy, neurons, synapses);
+    commitEdit(before);
 }
 
 // === V1 FEATURE DETECTORS PRESET ===
@@ -2998,9 +3330,9 @@ const V1_KERNELS = {
     receptive: {
         label: 'Receptive Field',
         kernel: [
-            [0.4, 0.4, 0.4],
-            [0.4, 1.0, 0.4],
-            [0.4, 0.4, 0.4]
+            [0.05, 0.05, 0.05],
+            [0.05, 1.0, 0.05],
+            [0.05, 0.05, 0.05]
         ]
     },
     vertical: {
@@ -3168,6 +3500,7 @@ function showV1Modal(cx, cy) {
 }
 
 function generateV1FeatureDetectors(cx, cy, kernelName) {
+    const before=captureEdit(); parameterEdit=null;
     resetSim();
 
     let kernelDef = V1_KERNELS[kernelName];
@@ -3190,6 +3523,7 @@ function generateV1FeatureDetectors(cx, cy, kernelName) {
         for (let c = 0; c < inputCols; c++) {
             let n = new Neuron(inputStartX + c * spacing, inputStartY + r * spacing);
             inputGrid[r][c] = n;
+            n.voltage=n.bias;
             neurons.push(n);
         }
     }
@@ -3203,9 +3537,8 @@ function generateV1FeatureDetectors(cx, cy, kernelName) {
         featGrid[r] = [];
         for (let c = 0; c < featCols; c++) {
             let n = new Neuron(featStartX + c * spacing, featStartY + r * spacing);
-            // Lower threshold — fires when pattern matches
-            n.thresh = 0.3;
             featGrid[r][c] = n;
+            n.voltage=n.bias;
             neurons.push(n);
         }
     }
@@ -3246,10 +3579,12 @@ function generateV1FeatureDetectors(cx, cy, kernelName) {
         'V1 Feature Map (8×8)\n' + kernelDef.label + ' detector\n3×3 kernel convolution', []);
     featNote.minimized = true;
     notes.push(featNote);
+    commitEdit(before);
 }
 
 // === RECEPTIVE FIELD PRESET ===
 function generateReceptiveField(cx, cy) {
+    const before=captureEdit(); parameterEdit=null;
     resetSim();
 
     let inputRows = 10, inputCols = 10;
@@ -3273,6 +3608,7 @@ function generateReceptiveField(cx, cy) {
         for (let c = 0; c < inputCols; c++) {
             let n = new Neuron(inputStartX + c * spacing, inputStartY + r * spacing);
             inputGrid[r][c] = n;
+            n.voltage=n.bias;
             neurons.push(n);
         }
     }
@@ -3287,6 +3623,7 @@ function generateReceptiveField(cx, cy) {
         for (let c = 0; c < recCols; c++) {
             let n = new Neuron(recStartX + c * spacing, recStartY + r * spacing);
             recGrid[r][c] = n;
+            n.voltage=n.bias;
             neurons.push(n);
         }
     }
@@ -3342,6 +3679,7 @@ function generateReceptiveField(cx, cy) {
     let recNote = new Note(recCenterX, noteY, 'Receptive Field (12×12)\nExtra border neurons capture\nedge falloff projections', []);
     recNote.minimized = true;
     notes.push(recNote);
+    commitEdit(before);
 }
 
 // Fruchterman–Reingold force-directed layout

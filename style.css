@@ -471,3 +471,22 @@ body {
     color: #b850dc;
     font-weight: 600;
 }
+/* Classic event-based teaching preset */
+.classic-help { font-size: .76rem; line-height: 1.45; color: #cbd5e1; margin: 8px 0; }
+.classic-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+.classic-actions .btn { font-size: .7rem; padding: 8px 3px; white-space: nowrap; }
+.classic-status { color: var(--accent-color); font-size: .76rem; margin: 10px 0 4px; }
+#classic-progress { width:100%; height:7px; accent-color: var(--accent-color); }
+.classic-metrics { display:grid; grid-template-columns:1fr auto; font-size:.76rem; gap:5px; margin:9px 0 14px; }
+.classic-metrics strong { font-family:var(--font-mono); text-align:right; }
+.classic-reset { width:100%; margin-top:8px; font-size:.75rem; }
+.classic-details { margin-top:10px; font-size:.75rem; color:#cbd5e1; }
+.classic-details summary { cursor:pointer; }
+.classic-table { width:100%; border-collapse:collapse; margin-top:5px; font-size:.66rem; }
+.classic-table th,.classic-table td { padding:4px 2px; border-bottom:1px solid rgba(148,163,184,.18); text-align:right; white-space:nowrap; }
+.classic-table td:nth-child(2),.classic-table th:nth-child(2) { text-align:left; }
+#classic-rpe-panel button:disabled { opacity:.42; cursor:not-allowed; }
+
+/* Keep the demo controls clear of the tall desktop toolbar. */
+#global-settings-panel:has(#classic-rpe-panel[style*="block"]) { max-height: calc(100vh - 205px); }
+#classic-rpe-panel { order: -1; }
